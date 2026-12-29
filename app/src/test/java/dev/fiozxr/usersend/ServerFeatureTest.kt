@@ -606,7 +606,7 @@ class ServerFeatureTest {
         val notif = Shadows.shadowOf(nm).getNotification(Notifs.NOTIF_DONE)
         assertNotNull("upload notification", notif)
         assertEquals("Upload received", notif.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
-        assertEquals("1 file(s) saved", notif.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("1 file(s) saved to uploads", notif.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
 
         // Browser uploads land in the device's received files; they are not part
         // of the "shared from this device" list served by /api/files.
@@ -636,7 +636,7 @@ class ServerFeatureTest {
         assertArrayEquals(uniBytes, File(uploadsDir, uniName).readBytes())
         assertEquals(setOf("one.txt", "two.bin", uniName), uploads())
         val notif = Shadows.shadowOf(app.getSystemService(NotificationManager::class.java)).getNotification(Notifs.NOTIF_DONE)
-        assertEquals("3 file(s) saved", notif.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("3 file(s) saved to uploads", notif.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
     }
 
     @Test
