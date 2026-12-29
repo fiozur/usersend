@@ -1,5 +1,6 @@
 package dev.fiozxr.usersend.service
 
+import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -9,6 +10,7 @@ import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import dev.fiozxr.usersend.DEFAULT_PORT
+import dev.fiozxr.usersend.FtpRuntime
 import dev.fiozxr.usersend.ServerRuntime
 import dev.fiozxr.usersend.UsersendApplication
 import dev.fiozxr.usersend.net.LAN_PROTOCOL
@@ -19,10 +21,13 @@ import dev.fiozxr.usersend.net.lanDeviceModel
 import dev.fiozxr.usersend.net.shouldAutoAcceptLan
 import dev.fiozxr.usersend.notif.Notifs
 import dev.fiozxr.usersend.nsd.NsdDiscovery
+import dev.fiozxr.usersend.server.FtpAuth
+import dev.fiozxr.usersend.server.FtpServer
 import dev.fiozxr.usersend.server.PairingAuth
 import dev.fiozxr.usersend.server.ServerPolicy
 import dev.fiozxr.usersend.server.UserSendServer
 import dev.fiozxr.usersend.util.GallerySaver
+import dev.fiozxr.usersend.util.StorageRoot
 
 /**
  * Foreground service that hosts the embedded web server (and advertises it
@@ -34,6 +39,7 @@ class ShareService : Service() {
 
     private var server: UserSendServer? = null
     private var nsd: NsdDiscovery? = null
+    private var ftpServer: FtpServer? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -43,9 +49,29 @@ class ShareService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopFtp()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_FTP_APPROVE -> {
+                resolveFtpApproval(intent, approved = true)
+                return finishIfNotSharing()
+            }
+            ACTION_FTP_DECLINE -> {
+                resolveFtpApproval(intent, approved = false)
+                return finishIfNotSharing()
+            }
+            ACTION_FTP_STOP -> {
+                stopFtp()
+                return finishIfNotSharing()
+            }
+            ACTION_FTP_DISCONNECT -> {
+                val id = intent.getStringExtra(EXTRA_FTP_CLIENT)
+                if (!id.isNullOrBlank()) ftpServer?.disconnect(id)
+                return finishIfNotSharing()
+            }
         }
         val app = application as UsersendApplication
         // An explicit EXTRA_PORT (including 0 = ephemeral, used by tests) wins;
@@ -59,7 +85,15 @@ class ShareService : Service() {
             stopServerResources()
         }
         startServer(port)
+        if (intent?.action == ACTION_FTP_START && ServerRuntime.state.value.running) startFtp()
         return START_STICKY
+    }
+
+    /** Keeps the service alive only while the HTTP server/NSD is still sharing. */
+    private fun finishIfNotSharing(): Int {
+        if (ServerRuntime.state.value.running) return START_STICKY
+        stopSelf()
+        return START_NOT_STICKY
     }
 
     private fun startServer(port: Int) {
@@ -155,6 +189,72 @@ class ShareService : Service() {
         stopSelf()
     }
 
+    private fun startFtp() {
+        if (ftpServer != null) return
+        val auth = FtpAuth()
+        fun newFtp(bindPort: Int) = FtpServer(
+            rootProvider = { StorageRoot.resolve(this) },
+            auth = auth,
+            requestedPort = bindPort,
+            onPendingApproval = { request ->
+                runCatching {
+                    val nm = getSystemService(NotificationManager::class.java) ?: return@runCatching
+                    nm.notify(
+                        Notifs.ftpRequestNotifId(request.id),
+                        Notifs.ftpApproval(this, request.id, request.label, request.ip),
+                    )
+                }
+            },
+            onApprovalResolved = { request ->
+                runCatching { Notifs.cancelFtpApproval(this, request.id) }
+            },
+        )
+        try {
+            var srv = newFtp(FtpServer.DEFAULT_FTP_PORT)
+            try {
+                srv.start()
+            } catch (e: Exception) {
+                Log.w(TAG, "FTP port ${FtpServer.DEFAULT_FTP_PORT} busy, falling back to ephemeral", e)
+                srv.stop()
+                srv = newFtp(0)
+                srv.start()
+            }
+            ftpServer = srv
+            val root = StorageRoot.resolve(this)
+            FtpRuntime.update {
+                FtpRuntime.FtpInfo(
+                    running = true,
+                    ip = LanIp.find(),
+                    port = srv.listeningPort,
+                    rootPath = root.absolutePath,
+                    fullAccess = StorageRoot.hasFullAccess(this),
+                    auth = auth,
+                    error = null,
+                )
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start FTP server", e)
+            runCatching { auth.cancelPending() }
+            FtpRuntime.update { FtpRuntime.FtpInfo(running = false, error = e.message) }
+        }
+    }
+
+    private fun stopFtp() {
+        val srv = ftpServer
+        ftpServer = null
+        if (srv != null) runCatching { srv.stop() }
+        FtpRuntime.update { FtpRuntime.FtpInfo() }
+    }
+
+    private fun resolveFtpApproval(intent: Intent, approved: Boolean) {
+        val id = intent.getStringExtra(EXTRA_FTP_REQUEST) ?: return
+        val auth = ftpServer?.auth ?: FtpRuntime.state.value.auth
+        if (auth != null) {
+            if (approved) auth.approve(id) else auth.decline(id)
+        }
+        Notifs.cancelFtpApproval(this, id)
+    }
+
     private fun stopServerResources() {
         server?.stop()
         server = null
@@ -164,6 +264,7 @@ class ShareService : Service() {
     }
 
     override fun onDestroy() {
+        stopFtp()
         stopServerResources()
         super.onDestroy()
     }
@@ -181,7 +282,14 @@ class ShareService : Service() {
         private const val TAG = "ShareService"
         const val ACTION_STOP = "dev.fiozxr.usersend.action.STOP"
         const val ACTION_RESTART = "dev.fiozxr.usersend.action.RESTART"
+        const val ACTION_FTP_START = "dev.fiozxr.usersend.action.FTP_START"
+        const val ACTION_FTP_STOP = "dev.fiozxr.usersend.action.FTP_STOP"
+        const val ACTION_FTP_APPROVE = "dev.fiozxr.usersend.action.FTP_APPROVE"
+        const val ACTION_FTP_DECLINE = "dev.fiozxr.usersend.action.FTP_DECLINE"
+        const val ACTION_FTP_DISCONNECT = "dev.fiozxr.usersend.action.FTP_DISCONNECT"
         const val EXTRA_PORT = "port"
+        const val EXTRA_FTP_REQUEST = "ftp_request"
+        const val EXTRA_FTP_CLIENT = "ftp_client"
 
         /** Starts the server on the port from Settings (or [DEFAULT_PORT] if none). */
         fun start(context: Context) {
@@ -208,6 +316,26 @@ class ShareService : Service() {
             val intent = Intent(context, ShareService::class.java).setAction(ACTION_RESTART)
             if (port != null) intent.putExtra(EXTRA_PORT, port)
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        /** Turns on the FTP server (runs inside the same foreground service). */
+        fun startFtp(context: Context) {
+            val intent = Intent(context, ShareService::class.java).setAction(ACTION_FTP_START)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        /** Turns off the FTP server and drops its sessions. */
+        fun stopFtp(context: Context) {
+            val intent = Intent(context, ShareService::class.java).setAction(ACTION_FTP_STOP)
+            context.startService(intent)
+        }
+
+        /** Kicks one approved FTP client. */
+        fun disconnectFtp(context: Context, clientId: String) {
+            val intent = Intent(context, ShareService::class.java)
+                .setAction(ACTION_FTP_DISCONNECT)
+                .putExtra(EXTRA_FTP_CLIENT, clientId)
+            context.startService(intent)
         }
     }
 }

@@ -1,5 +1,7 @@
 # UserSend
 
+![Android CI](https://github.com/fiozur/usersend/actions/workflows/ci.yml/badge.svg)
+
 An Android LocalSend-style file sharing app with a superpower: **the receiver can use the
 app or just a browser**.
 
@@ -20,7 +22,7 @@ Everything happens over the local network. **No internet is used or required.**
 
 ---
 
-## What's implemented (v0.4)
+## What's implemented
 
 | Feature | Status |
 |---|---|
@@ -33,7 +35,10 @@ Everything happens over the local network. **No internet is used or required.**
 | Browser download + inline media streaming (HTTP Range → seeking works) | ✅ |
 | Browser → phone multi-file upload (drag & drop too) | ✅ |
 | Pairing-code auth — receiver taps the number highlighted on the sender's phone | ✅ |
-| Automatic block after 3 wrong picks; unblock in Settings → Receive | ✅ |
+| FTP server (Receive → **FTP**): browse, download and resume/stream files over passive FTP | ✅ |
+| FTP two-way auth — highlighted 3-digit password, then Approve/Decline on the phone | ✅ |
+| FTP whole shared storage via all-files access (fallback: app folder) | ✅ |
+| Automatic block after 3 wrong picks; unblock in Settings → Receive / FTP sheet | ✅ |
 | Connected devices list + disconnect + favourite star (phone app link sheet) | ✅ |
 | Recent activity feed (pairing, attempts, transfers, disconnects) | ✅ |
 | Web panel tabs: Files / Upload / Hosts / Activity (hosts = UserSend devices on LAN) | ✅ |
@@ -66,7 +71,8 @@ usersend/
 │       │   └── app.js
 │       ├── java/dev/fiozxr/usersend/
 │       │   ├── MainActivity.kt     # Compose + Material 3, 3 tabs (Receive/Send/Settings)
-│       │   ├── ServerRuntime.kt    # shared server state (StateFlow)
+│       │   ├── ServerRuntime.kt    # shared HTTP server state (StateFlow)
+│       │   ├── FtpRuntime.kt       # on-demand FTP server state (StateFlow)
 │       │   ├── UsersendApplication.kt # auto-starts ShareService on app foreground
 │       │   ├── SettingsStore.kt    # persisted settings, favourites, send mode
 │       │   ├── HistoryStore.kt     # persisted receive history
@@ -80,17 +86,22 @@ usersend/
 │       │   ├── server/TransferStore.kt
 │       │   ├── server/ServerPolicy.kt # pairing/upload/auto-finish/LAN-auto-accept hooks
 │       │   ├── server/PairingAuth.kt # pairing code, sessions, blocks, activity
+│       │   ├── server/FtpAuth.kt   # FTP 3-digit challenge + phone approval latch
+│       │   ├── server/FtpServer.kt # small read-only passive FTP server
 │       │   ├── server/IncomingTransfers.kt # pending requests, accept/decline, tokens
 │       │   ├── server/HttpServer.kt # NanoHTTPD server (web + /api/lan/* app-to-app)
-│       │   ├── service/ShareService.kt # foreground service
+│       │   ├── service/ShareService.kt # foreground service (HTTP + FTP)
 │       │   ├── util/GallerySaver.kt # MediaStore copy for received media
+│       │   ├── util/StorageRoot.kt # all-files root selection/permission
 │       │   ├── util/TreeWalker.kt  # recursive SAF folder picker walk
-│       │   └── ui/  # ReceiveTab, SendTab, SettingsTab, LinkSheet, IncomingDialog,
-│       │            #   HomeIcon, Components, theme/
+│       │   └── ui/  # ReceiveTab, SendTab, SettingsTab, FtpSheet, LinkSheet,
+│       │            #   IncomingDialog, HomeIcon, Components, theme/
 │       └── res/     # drawable-nodpi/ic_home_anim_00..16.png (home icon frames)
+├── .github/workflows/ # Android CI (tests + APKs) and signed tag releases
 └── docs/
     ├── ARCHITECTURE.md  # deep dive: endpoints, security, Android quirks
-    └── RELAY.md         # design for the future internet-relay feature
+    ├── RELAY.md         # design for the future internet-relay feature
+    └── RELEASING.md     # GitHub Actions release setup, secrets and tag flow
 ```
 
 ## Building & running
@@ -102,6 +113,16 @@ usersend/
 
 > No local Gradle install needed — the wrapper is included. If Android Studio complains
 > about a missing wrapper jar, run `gradle wrapper` once (or let the IDE fix it).
+
+### Automated builds (GitHub Actions)
+
+- **CI** (`.github/workflows/ci.yml`) runs on pushes to `main`, pull requests and manual
+  dispatches: unit tests, debug APK and an unsigned release build (to catch R8/ProGuard
+  issues), uploading the debug APK and test reports.
+- **Release CD** (`.github/workflows/android-release.yml`) runs on `v*` tags and manual
+  dispatch: tests, signed release APK using repository secrets, `apksigner` verification,
+  artifact upload, and a GitHub Release with the APK + SHA-256 file.
+- See [`docs/RELEASING.md`](docs/RELEASING.md) for the required secrets and the tag flow.
 
 ### Quick test — app to app
 
@@ -116,6 +137,19 @@ usersend/
 4. Files stream straight into Phone B's receive folder with progress on Phone A; success,
    decline, timeout and connection errors are shown in the transfer dialog. Phone B logs
    the transfer in **History**, the **Activity** feed and a notification.
+
+### Quick test — FTP server
+
+1. Phone A: on **Receive**, tap **FTP** and choose **Enable FTP** (grant all-files access
+   when prompted so the whole shared storage is visible; otherwise only UserSend's own
+   folder is exposed). The sheet shows **FTP enabled**, the `ftp://<ip>:2121/` link, and
+   four 3-digit numbers with one highlighted.
+2. Phone B / laptop: connect to `ftp://<phone-a-ip>:2121/` with any FTP client (or
+   File Explorer/Finder), username anything, password = the **highlighted** 3-digit number.
+3. Phone A gets a notification and an in-app **Allow FTP connection?** dialog. Tap
+   **Approve** to let the client browse, download and seek/stream files, or **Decline** to
+   reject it. Wrong numbers rotate the code; 3 wrong attempts block that IP (unblock from
+   the FTP sheet). FTP is read-only and passive mode only.
 
 ### Quick test — browser receiver
 
@@ -204,7 +238,16 @@ with `adb install dist/UserSend-0.4.0.apk`, or copy it to the phone and open it
   `X-UserSend-Session` header for clients). Stopping sharing ends every session and resets
   the code. Anyone who is already paired can access shared files while sharing is active —
   disconnect unwanted devices from the phone's link sheet.
-- Traffic is local, plain HTTP (cleartext). It never leaves your Wi-Fi/hotspot.
+- **FTP** uses the same 3-digit challenge (highlighted number as password) plus an explicit
+  phone approval prompt/notification for every login. The challenge rotates after every
+  attempt and 3 wrong numbers block the IP until unblocked in the FTP sheet. FTP is
+  read-only, passive-mode only (active `PORT`/`EPRT` disabled to prevent FTP bounce), and
+  every path is canonicalised inside the served root. Traffic is plain FTP on the local
+  network only; FTP is off until you tap **Enable FTP**.
+- All-files access (`MANAGE_EXTERNAL_STORAGE`) is requested only when enabling FTP so a
+  client can walk the whole shared storage; without it, the FTP root is UserSend's own
+  external files folder. Android system `/data` remains inaccessible.
+- Traffic is local, plain HTTP (cleartext) and FTP. It never leaves your Wi-Fi/hotspot.
 - Uploads land in the app's external files dir (`Android/data/dev.fiozxr.usersend/files/uploads`).
   If **Save media to gallery** is on, images/videos are additionally copied to
   `Pictures/UserSend` / `Movies/UserSend` via MediaStore.

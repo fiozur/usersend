@@ -6,6 +6,8 @@
 ┌─────────────── sender phone (UserSend app) ───────────────┐
 │  UsersendApplication: starts ShareService on foreground   │
 │  ShareService (foreground)                                │
+│  ├─ FtpServer (optional, port 2121/fallback)              │
+│  │    └─ FtpAuth: 3-digit password + phone approval       │
 │  └─ UserSendServer (NanoHTTPD) port 5511 (fallback any)   │
 │       ├─ GET /  → web app shell + assets (public)         │
 │       ├─ /api/auth/* → pairing code + session (public)    │
@@ -216,6 +218,34 @@ the link, QR, or NSD record.
 - **Online/idle:** the UI treats a session as active when `lastSeenAt` is within 45 s
   (updated on every authenticated request); the phone app ticks every 10 s so labels refresh.
 
+### Local FTP server
+
+`server/FtpServer.kt` + `server/FtpAuth.kt` expose phone files to ordinary FTP clients on
+the local network. It is started on demand from **Receive → FTP** (`ui/FtpSheet.kt`) and
+runs inside `ShareService` alongside the HTTP server; `FtpRuntime` exposes `FtpInfo`
+(running, IP, port, root, `auth`) as a `StateFlow`.
+
+- **Two-way auth:** the phone shows four 3-digit numbers with one highlighted (`FtpAuth`,
+  same 4-option challenge model as `PairingAuth`). The client sends any username and the
+  highlighted number as `PASS`; a wrong number returns `530` and rotates the code, and
+  3 wrong numbers from one IP block that IP (`421`) until unblocked from the FTP sheet.
+  After the correct number, `PASS` blocks up to 120 s on a latch while the phone posts a
+  high-priority notification with Approve/Decline actions and `App()` shows a global
+  `FtpApprovalDialog`; only an approved connection gets `230` and appears in the client
+  list. Stop/decline/cancel release all waiters.
+- **Protocol:** passive mode only (`PASV`/`EPSV`; `PORT`/`EPRT` return `502` to prevent
+  FTP bounce); read-only (`STOR`/`DELE`/`MKD`/rename return `550`); supports `LIST`,
+  `NLST`, `MLSD`, `MLST`, `SIZE`, `MDTM`, `RETR`, and `REST` + `RETR` for media seeking.
+  Every path is resolved against the canonical root and symlinks/`..` cannot escape it.
+- **Storage root:** `util/StorageRoot.kt` uses the shared storage root when
+  `MANAGE_EXTERNAL_STORAGE` (Android 11+) or `READ_EXTERNAL_STORAGE` (older) is granted,
+  otherwise falls back to the app's own external files folder. Android `/data` stays
+  inaccessible.
+- **Lifecycle:** `ShareService` handles `ACTION_FTP_START/STOP/APPROVE/DECLINE/DISCONNECT`,
+  binds port 2121 (ephemeral if busy), posts FTP approval notifications on the `ftp`
+  channel and cleans up sockets/sessions on stop or service destroy. FTP is disabled by
+  default and is not persisted across process restarts.
+
 ## Android specifics
 
 - **Cleartext:** `android:usesCleartextTraffic="true"` — required for local `http://`.
@@ -233,9 +263,10 @@ the link, QR, or NSD record.
   port (1024–65535), favourites, send mode and the stable random device fingerprint
   (`device_id`) in `usersend_settings`; `HistoryStore` keeps receive entries with file paths
   in `usersend_history` (max 200).
-- **Permissions:** only INTERNET, network state, wifi state, multicast (for NSD),
-  foreground-service, and notification permissions. On Android 13+ the notification
-  permission is requested at startup.
+- **Permissions:** INTERNET, network state, wifi state, multicast (for NSD),
+  foreground-service, notification, plus `MANAGE_EXTERNAL_STORAGE` /
+  `READ_EXTERNAL_STORAGE` (maxSdk 32) requested only when enabling FTP to expose shared
+  storage. On Android 13+ the notification permission is requested at startup.
 - **Discovery:** NSD (`_usersend._tcp`). `ShareService` advertises the device as
   `<alias>-UserSend` with HTTP port and public TXT identity (`alias`, `deviceModel`,
   `version`, random `fingerprint`, `protocol=1`) — no pairing codes or tokens. Resolved

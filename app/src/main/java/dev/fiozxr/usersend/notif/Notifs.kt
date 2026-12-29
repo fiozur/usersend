@@ -16,6 +16,7 @@ object Notifs {
 
     const val CHANNEL_SERVICE = "service"
     const val CHANNEL_TRANSFER = "transfer"
+    const val CHANNEL_FTP = "ftp"
     const val NOTIF_SERVICE = 1
     const val NOTIF_DONE = 2
 
@@ -29,6 +30,11 @@ object Notifs {
         )
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_TRANSFER, "Transfers", NotificationManager.IMPORTANCE_DEFAULT),
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_FTP, "FTP connections", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Approve or decline new FTP connections"
+            },
         )
     }
 
@@ -65,5 +71,60 @@ object Notifs {
             .setContentIntent(openPi)
             .setAutoCancel(true)
             .build()
+    }
+
+    fun ftpRequestNotifId(requestId: String): Int =
+        1000 + (requestId.hashCode() and 0x3fffffff)
+
+    /** Second-factor prompt: a client passed the number check and waits for approval. */
+    fun ftpApproval(
+        context: Context,
+        requestId: String,
+        label: String,
+        ip: String,
+    ): Notification {
+        val notifId = ftpRequestNotifId(requestId)
+        val openPi = PendingIntent.getActivity(
+            context,
+            3,
+            Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val approveIntent = Intent(context, ShareService::class.java)
+            .setAction(ShareService.ACTION_FTP_APPROVE)
+            .putExtra(ShareService.EXTRA_FTP_REQUEST, requestId)
+        val approvePi = PendingIntent.getService(
+            context,
+            notifId,
+            approveIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val declineIntent = Intent(context, ShareService::class.java)
+            .setAction(ShareService.ACTION_FTP_DECLINE)
+            .putExtra(ShareService.EXTRA_FTP_REQUEST, requestId)
+        val declinePi = PendingIntent.getService(
+            context,
+            notifId + 1,
+            declineIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(context, CHANNEL_FTP)
+            .setSmallIcon(R.drawable.ic_stat_share)
+            .setContentTitle("FTP connection request")
+            .setContentText("$label ($ip) wants to browse this phone's files")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setContentIntent(openPi)
+            .setAutoCancel(true)
+            .addAction(0, "Approve", approvePi)
+            .addAction(0, "Decline", declinePi)
+            .build()
+    }
+
+    fun cancelFtpApproval(context: Context, requestId: String) {
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)
+                ?.cancel(ftpRequestNotifId(requestId))
+        }
     }
 }

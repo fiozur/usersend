@@ -33,6 +33,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import dev.fiozxr.usersend.ui.FtpApprovalDialog
+import dev.fiozxr.usersend.ui.FtpSheet
 import dev.fiozxr.usersend.ui.HistoryDialog
 import dev.fiozxr.usersend.ui.IncomingTransferDialog
 import dev.fiozxr.usersend.ui.ReceiveTab
@@ -77,9 +79,11 @@ fun App() {
     val app = context.applicationContext as UsersendApplication
     val settings by app.settings.state.collectAsState()
     val incoming by app.incoming.pendingRequests.collectAsState()
+    val ftp by FtpRuntime.state.collectAsState()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showLinkSheet by rememberSaveable { mutableStateOf(false) }
     var showHistory by rememberSaveable { mutableStateOf(false) }
+    var showFtp by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -135,6 +139,7 @@ fun App() {
                 0 -> ReceiveTab(
                     settings = settings,
                     onOpenLink = { showLinkSheet = true },
+                    onOpenFtp = { showFtp = true },
                     onOpenHistory = { showHistory = true },
                 )
                 1 -> SendTab(
@@ -152,11 +157,17 @@ fun App() {
     if (showHistory) {
         HistoryDialog(onDismiss = { showHistory = false })
     }
+    if (showFtp) {
+        FtpSheet(onDismiss = { showFtp = false })
+    }
     incoming.firstOrNull()?.let { request ->
         IncomingTransferDialog(
             request = request,
             onAccept = { app.incoming.accept(request.id) },
             onDecline = { app.incoming.decline(request.id) },
         )
+    }
+    ftp.auth?.let { auth ->
+        FtpApprovalDialog(auth)
     }
 }

@@ -25,6 +25,12 @@ Requirements: JDK 17+ (this project was built with 21) and Android SDK 37.
 A release build additionally needs `keystore.properties` and a keystore file
 (see `app/build.gradle.kts`); neither is committed to this repository.
 
+GitHub Actions runs `:app:testDebugUnitTest`, `:app:assembleDebug` and
+`:app:assembleRelease` on every push to `main`/`master` and every pull request
+(`.github/workflows/ci.yml`). Release APKs are built and published from `v*`
+tags by `.github/workflows/android-release.yml`; see
+[`docs/RELEASING.md`](docs/RELEASING.md) for the signing secrets and tag flow.
+
 ## Pull requests
 
 - Keep changes focused and describe what they change.

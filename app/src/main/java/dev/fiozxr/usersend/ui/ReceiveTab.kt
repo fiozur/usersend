@@ -68,6 +68,7 @@ import java.io.File
 fun ReceiveTab(
     settings: AppSettings,
     onOpenLink: () -> Unit,
+    onOpenFtp: () -> Unit,
     onOpenHistory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -133,10 +134,18 @@ fun ReceiveTab(
                     modifier = Modifier.padding(bottom = 14.dp),
                 )
             }
-            OutlinedButton(onClick = onOpenLink) {
-                Icon(Icons.Filled.Language, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Receive via link")
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(onClick = onOpenLink) {
+                    Icon(Icons.Filled.Language, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Receive via link")
+                }
+                OutlinedButton(onClick = onOpenFtp) {
+                    Text("FTP")
+                }
             }
             Spacer(Modifier.height(15.dp))
         }
