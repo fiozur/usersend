@@ -148,10 +148,11 @@ class FtpServerTest {
             val options = auth.currentChallenge.options
             assertEquals(4, options.size)
 
-            val answer = beginLogin()
-            client.send("PASS 000")
+            val answer = client.beginLogin()
+            val wrongNumber = if (answer == "000") "001" else "000"
+            client.send("PASS $wrongNumber")
             val wrong = client.readReply()
-            assertTrue("wrong number must be rejected: $wrong", wrong.startsWith("530"))
+            assertTrue("wrong number $wrongNumber must be rejected: $wrong", wrong.startsWith("530"))
             assertNotEquals(firstChallengeId, auth.currentChallenge.id)
 
             val nextAnswer = auth.currentChallenge.answer
