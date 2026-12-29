@@ -24,11 +24,11 @@ Everything happens over the local network. **No internet is used or required.**
 
 ## Download & test build
 
-A signed **UserSend 0.4.0** test APK (with the FTP feature) is available from GitHub
-Actions:
+A signed **UserSend 0.4.0** APK (with the FTP feature) is published on
+[GitHub Releases](https://github.com/fiozur/usersend/releases/tag/v0.4.0):
 
-- **Signed release APK:** [download artifact `UserSend-0.4.0-release`](https://github.com/fiozur/usersend/actions/runs/52574844861)
-  — contains `UserSend-0.4.0.apk` and `UserSend-0.4.0.apk.sha256`.
+- **Signed release APK:** [UserSend-0.4.0.apk](https://github.com/fiozur/usersend/releases/download/v0.4.0/UserSend-0.4.0.apk)
+- **SHA-256 file:** [UserSend-0.4.0.apk.sha256](https://github.com/fiozur/usersend/releases/download/v0.4.0/UserSend-0.4.0.apk.sha256)
 - **Debug APK:** [download artifact `UserSend-debug-apk`](https://github.com/fiozur/usersend/actions/runs/52574802721).
 
 SHA-256 of the signed release APK:
@@ -37,10 +37,10 @@ SHA-256 of the signed release APK:
 389cc20f788ba5d2fe87073dbc033a5c6902d805e3a936dea28a42303505c559  UserSend-0.4.0.apk
 ```
 
-Download the artifact zip, extract `UserSend-0.4.0.apk`, then install it on an Android
-8.0+ phone with `adb install -r UserSend-0.4.0.apk` or by opening the APK on the phone.
-The Actions artifacts are kept for 30 days; newer builds appear under
-[Actions](https://github.com/fiozur/usersend/actions).
+Download `UserSend-0.4.0.apk`, then install it on an Android 8.0+ phone with
+`adb install -r UserSend-0.4.0.apk` or by opening the APK on the phone. Newer builds
+appear under [Actions](https://github.com/fiozur/usersend/actions) and
+[Releases](https://github.com/fiozur/usersend/releases).
 
 ---
 
