@@ -88,7 +88,7 @@ in-memory open session (`you.id == "open"`, not stored in `/api/sessions`):
 | GET | `/api/files` | `{items:[{id,name,size,mime}], device}` |
 | GET | `/f/{id}` | Download, `Content-Disposition: attachment` |
 | GET | `/stream/{id}` | Inline media stream, `Content-Disposition: inline` |
-| POST | `/api/upload` | Multipart/form-data; saves to uploads dir. If Quick Save blocks the device → `403 {error, paused:true}` after draining the body |
+| POST | `/api/upload` | Multipart/form-data; spools to a temp file, then (Quick Save off) waits for phone Accept before saving to the uploads dir; decline → `403 {declined:true}`, timeout → `408 {timeout:true}` |
 | DELETE | `/f/{id}` | Remove a shared file |
 
 JSON responses carry `Cache-Control: no-store`. `401` also carries a `WWW-Authenticate`
@@ -111,8 +111,10 @@ Settings).
   accepts senders whose `http://ip:port/` is in Settings favourites) or registers it in
   `IncomingTransfers.requestApproval`, which publishes it through `pendingRequests`
   (`StateFlow`) and blocks the HTTP worker up to 120 s. `App()` shows the Accept/Decline
-  dialog (the Receive nav item carries a pending badge); a notification is posted when the
-  app is not in the foreground. Accept creates an upload session (10-minute TTL) and one
+  dialog (the Receive nav item carries a pending badge), and a high-priority Accept/Decline
+  notification on the `transfers-approval` channel is posted so the owner can also answer
+  while the app is minimised (the actions route to `ShareService`, which resolves the same
+  latch). Accept creates an upload session (10-minute TTL) and one
   single-use random token per file. Each session is also tracked as a `ReceiveProgress`
   entry (`activeReceives` StateFlow): the HTTP upload loop reports streamed bytes every
   ~256 KiB, saved files increment `filesDone`, and the entry becomes `done` (or `failed`
@@ -146,11 +148,18 @@ to a chunked response without seeking.
 ### Uploads
 
 The request body is spooled to a temp file, then parsed from disk (binary-safe multipart
-scan). Each part is written to the uploads directory with a sanitized, collision-proof
-filename. Before saving, `ServerPolicy.allowUpload(session)` gates the upload: when Quick
-Save is off and the session is neither favourite (with Quick Save for "Favourites" on), the
-server consumes the body and answers `403` with `{error, paused:true}` (the web panel shows
-"paused" and keeps the session, unlike a real 403 pairing loss). After saving,
+scan) into part locations inside the spool — nothing is written to the uploads directory
+yet. When `ServerPolicy.allowUpload(session)` is false (Quick Save off, and not a
+favourite under "Quick Save for Favourites") and the browser session was not already
+accepted this run, the parts are published as an `IncomingRequest`: the app shows the
+Accept popup (`App()` → `IncomingTransferDialog`) and a high-priority Accept/Decline
+notification is posted on the `transfers-approval` channel (both resolve the same
+`IncomingTransfers` latch, so answering works while the app is minimised). The browser
+request blocks up to `webUploadApprovalTimeoutMs` (default 120 s); decline → `403
+{declined:true}`, timeout → `408 {timeout:true}`, and nothing is saved. On accept (or
+auto-accept), each part is copied out of the spool to the uploads directory with a
+sanitized, collision-proof filename and the response carries `directory` + per-file
+`path`. After saving,
 `ServerPolicy.onUploaded(files, session)` records history entries (with absolute paths when
 Save to history is on) and copies media into the gallery via MediaStore when enabled. A
 notification is posted when uploads complete unless Auto Finish is on. Malformed multipart
@@ -244,7 +253,21 @@ runs inside `ShareService` alongside the HTTP server; `FtpRuntime` exposes `FtpI
 - **Lifecycle:** `ShareService` handles `ACTION_FTP_START/STOP/APPROVE/DECLINE/DISCONNECT`,
   binds port 2121 (ephemeral if busy), posts FTP approval notifications on the `ftp`
   channel and cleans up sockets/sessions on stop or service destroy. FTP is disabled by
-  default and is not persisted across process restarts.
+  default, but once enabled the choice is persisted (`ftp_enabled` pref) so a sticky
+  service restart after process death brings FTP back alongside HTTP; turning FTP (or the
+  whole service) off clears it.
+
+### Background behaviour (minimise / screen lock)
+
+Both servers live in the single `dataSync` foreground service, so minimising the app or
+locking the screen does not stop them (or NSD advertising). `ShareService` calls
+`startForeground()` first thing in `onStartCommand` (before the blocking server start),
+holds a `WIFI_MODE_FULL_LOW_LATENCY` Wi-Fi lock and a partial wake lock while running,
+and stays alive while either server runs (`finishIfIdle`). Accept/Decline for transfers
+and FTP approval work from notifications while backgrounded. Caveats: Android 15+ caps
+`dataSync` foreground services (the system calls `onTimeout` and the service stops), and
+aggressive OEM battery savers can still kill the process — FTP state is restored on the
+next sticky restart, HTTP sessions are not (fresh pairing code each run).
 
 ## Android specifics
 

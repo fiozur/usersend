@@ -39,7 +39,7 @@ import java.util.UUID
  *   GET  /api/files           → list of shared files (paired)
  *   GET  /f/{id}              → download file as attachment (paired, Range-capable)
  *   GET  /stream/{id}         → stream file inline for media playback (paired, Range)
- *   POST /api/upload          → multipart upload from browser (paired)
+ *   POST /api/upload          → multipart upload from browser (paired; waits for phone Accept unless Quick Save)
  *   DELETE /f/{id}            → remove a shared file (paired)
  *
  * "Paired" means a session obtained by picking the right pairing code. The
@@ -373,13 +373,20 @@ class UserSendServer(
             receivedAt = System.currentTimeMillis(),
         )
         val auto = policy.autoAcceptLan(sender) || incoming.isTrusted(sender)
-        if (!auto) {
-            notifyTransfer(
+        val approval = if (auto) {
+            LanApproval.Accepted
+        } else {
+            notifyTransferApproval(
+                request,
                 "Incoming transfer",
-                "${sender.alias} wants to send ${files.size} file(s) — open UserSend to accept",
+                "${sender.alias} wants to send ${files.size} file(s)",
             )
+            try {
+                incoming.requestApproval(request)
+            } finally {
+                cancelTransferApproval(request.id)
+            }
         }
-        val approval = if (auto) LanApproval.Accepted else incoming.requestApproval(request)
         return when (approval) {
             LanApproval.Accepted -> {
                 val (sessionId, tokens) = incoming.openSession(request)
@@ -518,6 +525,21 @@ class UserSendServer(
                 dev.fiozxr.usersend.notif.Notifs.transferDone(context, title, text),
             )
         }
+    }
+
+    /** Heads-up Accept/Decline notification for a pending [IncomingRequest]. */
+    private fun notifyTransferApproval(request: IncomingRequest, title: String, text: String) {
+        runCatching {
+            val nm = context.getSystemService(android.app.NotificationManager::class.java) ?: return@runCatching
+            nm.notify(
+                dev.fiozxr.usersend.notif.Notifs.transferRequestNotifId(request.id),
+                dev.fiozxr.usersend.notif.Notifs.transferApproval(context, request.id, title, text),
+            )
+        }
+    }
+
+    private fun cancelTransferApproval(requestId: String) {
+        dev.fiozxr.usersend.notif.Notifs.cancelTransferApproval(context, requestId)
     }
 
     // ------------------------------------------------------------------ auth
@@ -762,23 +784,8 @@ class UserSendServer(
             ?: return json(Status.LENGTH_REQUIRED, JSONObject().put("error", "Content-Length required"))
                 .apply { closeConnection(true) }
 
-        if (!policy.allowUpload(authed)) {
-            // Drain the body so the connection stays in sync, then refuse politely.
-            val input = session.inputStream
-            val buf = ByteArray(64 * 1024)
-            var left = bodySize
-            while (left > 0) {
-                val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-                if (n < 0) break
-                left -= n
-            }
-            return json(
-                Status.FORBIDDEN,
-                JSONObject()
-                    .put("error", "Uploads are paused by the phone (Quick Save is off for this device)")
-                    .put("paused", true),
-            )
-        }
+        // Quick Save off no longer refuses the upload: the body is spooled to a
+        // temp file below, then parseSpool asks the phone to Accept it first.
 
         // Spool the whole body to a temp file first, then validate/parse it from
         // disk. Reading the body up front keeps the connection in sync: every
@@ -811,10 +818,17 @@ class UserSendServer(
         }
     }
 
+    /** One uploaded part located inside the spooled multipart body (not saved yet). */
+    private data class SpoolPart(
+        val rawName: String,
+        val length: Long,
+        val bodyStart: Long,
+        val mime: String,
+    )
+
     private fun parseSpool(spool: File, boundary: String, authed: PairingAuth.Session): Response {
         val raf = RandomAccessFile(spool, "r")
-        val results = JSONArray()
-        val saved = mutableListOf<File>()
+        val parts = mutableListOf<SpoolPart>()
         var malformed = false
         try {
             val firstDelim = "--$boundary".toByteArray(Charsets.ISO_8859_1)
@@ -827,6 +841,8 @@ class UserSendServer(
 
             // The body ends at the closing delimiter "--boundary--" (an empty
             // multipart body is just that closing delimiter).
+            // First pass only locates the parts inside the spool; nothing is
+            // written to the uploads folder until the phone accepts (below).
             while (!isClosingDelimiter(raf, pos)) {
                 val headersEnd = indexOf(raf, headerEndSeq, pos)
                 if (headersEnd < 0) {
@@ -839,6 +855,9 @@ class UserSendServer(
                     .find(headerBlock)?.groupValues?.get(1) ?: ""
                 val filename = Regex("filename=\"([^\"]*)\"")
                     .find(dispositionLine)?.groupValues?.get(1)
+                val partMime = Regex("Content-Type:\\s*([^\\r\\n]+)", RegexOption.IGNORE_CASE)
+                    .find(headerBlock)?.groupValues?.get(1)?.trim()?.take(120)
+                    ?: "application/octet-stream"
 
                 val bodyStart = headersEnd + headerEndSeq.size
                 val nextDelim = indexOf(raf, partDelim, bodyStart)
@@ -849,27 +868,7 @@ class UserSendServer(
                 }
 
                 if (filename != null) {
-                    val safe = sanitizeFilename(filename)
-                    val outFile = File(store.receivedDir, safe)
-                    val length = nextDelim - bodyStart
-                    raf.seek(bodyStart)
-                    outFile.outputStream().buffered().use { out ->
-                        var left = length
-                        val buf = ByteArray(64 * 1024)
-                        while (left > 0) {
-                            val n = raf.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                            left -= n
-                        }
-                    }
-                    saved += outFile
-                    results.put(
-                        JSONObject()
-                            .put("name", safe)
-                            .put("size", length)
-                            .put("path", outFile.absolutePath),
-                    )
+                    parts += SpoolPart(filename, nextDelim - bodyStart, bodyStart, partMime)
                 }
 
                 pos = nextDelim + partDelim.size
@@ -879,28 +878,121 @@ class UserSendServer(
         }
 
         if (malformed) {
-            // Don't leave half an upload behind.
-            saved.forEach { it.delete() }
             return badRequest("Malformed multipart body")
         }
+        if (parts.isEmpty()) {
+            return json(JSONObject().put("ok", true).put("files", JSONArray()))
+        }
 
-        if (results.length() > 0) {
-            store.notifyUploadsChanged()
-            val names = (0 until results.length()).joinToString(", ") { results.getJSONObject(it).getString("name") }
-            auth.log("upload", authed, "uploaded ${results.length()} file(s): $names")
-            policy.onUploaded(saved.toList(), authed)
-            if (!policy.autoFinish()) {
-                val nm = context.getSystemService(android.app.NotificationManager::class.java)
-                nm.notify(
-                    dev.fiozxr.usersend.notif.Notifs.NOTIF_DONE,
-                    dev.fiozxr.usersend.notif.Notifs.transferDone(
-                        context, "Upload received", "${results.length()} file(s) saved",
-                    ),
+        // Second factor for browser uploads: with Quick Save off (and this
+        // browser not already accepted in this run) the phone owner must tap
+        // Accept — in-app popup or the notification actions. The browser's
+        // request stays open until then; declining/timing out saves nothing.
+        val sender = webUploadSender(authed)
+        val autoAccept = policy.allowUpload(authed) || incoming.isTrusted(sender)
+        if (!autoAccept) {
+            val request = IncomingRequest(
+                id = UUID.randomUUID().toString().take(8),
+                sender = sender,
+                files = parts.mapIndexed { index, part ->
+                    LanFileMeta(
+                        id = "web-$index-${UUID.randomUUID().toString().take(8)}",
+                        fileName = part.rawName.replace("\\", "/").substringAfterLast('/').trim()
+                            .ifBlank { "download" },
+                        size = part.length,
+                        mime = part.mime,
+                    )
+                },
+                receivedAt = System.currentTimeMillis(),
+            )
+            notifyTransferApproval(
+                request,
+                "Web upload request",
+                "${sender.alias} wants to upload ${parts.size} file(s) from the browser",
+            )
+            val approval = try {
+                incoming.requestApproval(request, policy.webUploadApprovalTimeoutMs)
+            } finally {
+                cancelTransferApproval(request.id)
+            }
+            when (approval) {
+                LanApproval.Declined -> return json(
+                    Status.FORBIDDEN,
+                    JSONObject().put("error", "Upload declined on the phone").put("declined", true),
                 )
+                LanApproval.TimedOut -> return json(
+                    Status.REQUEST_TIMEOUT,
+                    JSONObject()
+                        .put("error", "Timed out waiting for acceptance on the phone")
+                        .put("timeout", true),
+                )
+                LanApproval.Accepted -> Unit
             }
         }
-        return json(JSONObject().put("ok", true).put("files", results))
+
+        // Accepted (or Quick Save): now copy each part out of the spool.
+        val results = JSONArray()
+        val saved = mutableListOf<File>()
+        val reader = RandomAccessFile(spool, "r")
+        try {
+            for (part in parts) {
+                val safe = sanitizeFilename(part.rawName)
+                val outFile = File(store.receivedDir, safe)
+                reader.seek(part.bodyStart)
+                outFile.outputStream().buffered().use { out ->
+                    var left = part.length
+                    val buf = ByteArray(64 * 1024)
+                    while (left > 0) {
+                        val n = reader.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        left -= n
+                    }
+                }
+                saved += outFile
+                results.put(
+                    JSONObject()
+                        .put("name", safe)
+                        .put("size", part.length)
+                        .put("path", outFile.absolutePath),
+                )
+            }
+        } finally {
+            reader.close()
+        }
+
+        store.notifyUploadsChanged()
+        val names = (0 until results.length()).joinToString(", ") { results.getJSONObject(it).getString("name") }
+        auth.log("upload", authed, "uploaded ${results.length()} file(s): $names")
+        policy.onUploaded(saved.toList(), authed)
+        if (!policy.autoFinish()) {
+            val nm = context.getSystemService(android.app.NotificationManager::class.java)
+            nm.notify(
+                dev.fiozxr.usersend.notif.Notifs.NOTIF_DONE,
+                dev.fiozxr.usersend.notif.Notifs.transferDone(
+                    context,
+                    "Upload received",
+                    "${results.length()} file(s) saved to uploads",
+                ),
+            )
+        }
+        return json(
+            JSONObject()
+                .put("ok", true)
+                .put("files", results)
+                .put("directory", store.receivedDir.absolutePath),
+        )
     }
+
+    /** Sender identity for a browser upload, used by the Accept popup/trust list. */
+    private fun webUploadSender(authed: PairingAuth.Session): LanPeerInfo = LanPeerInfo(
+        alias = authed.label.ifBlank { "Browser" },
+        deviceModel = "Browser",
+        fingerprint = authed.id,
+        version = "",
+        port = 0,
+        ip = authed.ip,
+    )
 
     private fun isClosingDelimiter(raf: RandomAccessFile, pos: Long): Boolean {
         if (pos + 2 > raf.length()) return false

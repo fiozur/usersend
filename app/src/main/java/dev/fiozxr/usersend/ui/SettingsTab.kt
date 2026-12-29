@@ -151,7 +151,7 @@ fun SettingsTab(settings: AppSettings, modifier: Modifier = Modifier) {
             )
             SettingAction(
                 label = "Save to folder",
-                value = "(Downloads)",
+                value = "files/uploads",
                 onClick = { dialog = "folder" },
             )
             SettingToggle(

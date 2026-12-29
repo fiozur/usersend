@@ -10,9 +10,16 @@ import java.io.File
  */
 class ServerPolicy(
     val pairingRequired: () -> Boolean = { true },
+    /**
+     * Quick Save gate for browser uploads: when this answers false the upload
+     * waits for an explicit Accept on the phone (popup + notification) instead
+     * of being refused outright.
+     */
     val allowUpload: (PairingAuth.Session) -> Boolean = { true },
     val autoFinish: () -> Boolean = { false },
     val onUploaded: (List<File>, PairingAuth.Session) -> Unit = { _, _ -> },
     /** App-to-app transfers: accept automatically without showing the prompt dialog. */
     val autoAcceptLan: (LanPeerInfo) -> Boolean = { false },
+    /** How long a browser upload waits for the phone owner to tap Accept. */
+    val webUploadApprovalTimeoutMs: Long = 120_000L,
 )

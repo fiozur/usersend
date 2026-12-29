@@ -4,8 +4,11 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
@@ -31,46 +34,111 @@ import dev.fiozxr.usersend.util.StorageRoot
 
 /**
  * Foreground service that hosts the embedded web server (and advertises it
- * over NSD). Started automatically whenever the app opens so the phone is
- * ready to receive and share on the local network; transfers survive the
- * user switching apps or locking the screen.
+ * over NSD) plus the optional FTP server. Started automatically whenever the
+ * app opens so the phone is ready to receive and share on the local network;
+ * transfers survive the user switching apps (minimise) or locking the screen:
+ * the service goes foreground immediately (before any blocking server start),
+ * holds Wi-Fi/wake locks while sharing, and — for FTP — remembers that it was
+ * enabled so a system restart of this sticky service brings FTP back too.
  */
 class ShareService : Service() {
 
     private var server: UserSendServer? = null
     private var nsd: NsdDiscovery? = null
     private var ftpServer: FtpServer? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         Notifs.ensureChannels(this)
+        acquireLocks()
+    }
+
+    private fun acquireLocks() {
+        val wm = getSystemService(WifiManager::class.java)
+        wifiLock = runCatching {
+            wm?.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "usersend:sharing")
+                ?.apply { setReferenceCounted(false); acquire() }
+        }.getOrNull() ?: runCatching {
+            @Suppress("DEPRECATION")
+            wm?.createWifiLock(WifiManager.WIFI_MODE_FULL, "usersend:sharing")
+                ?.apply { setReferenceCounted(false); acquire() }
+        }.getOrNull()
+        wakeLock = runCatching {
+            val pm = getSystemService(PowerManager::class.java)
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "usersend:sharing")
+                ?.apply { setReferenceCounted(false); acquire() }
+        }.getOrNull()
+    }
+
+    private fun releaseLocks() {
+        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+        wifiLock = null
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+        wakeLock = null
+    }
+
+    /** FTP on/off survives process death (same prefs file as SettingsStore). */
+    private fun ftpEnabledPref(): Boolean =
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(KEY_FTP_ENABLED, false)
+
+    private fun setFtpEnabled(enabled: Boolean) {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(KEY_FTP_ENABLED, enabled).apply()
+    }
+
+    /** Enters/refreshes the foreground state; must run before any blocking work. */
+    private fun startForegroundNow() {
+        val httpPort = ServerRuntime.state.value.port.takeIf { it > 0 }
+            ?: (application as UsersendApplication).settings.current.port
+        val ftpPort = ftpServer?.listeningPort?.takeIf { it > 0 }
+        val notification = Notifs.serviceNotification(this, httpPort, ftpPort)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(Notifs.NOTIF_SERVICE, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(Notifs.NOTIF_SERVICE, notification)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Foreground first: started via startForegroundService the system
+        // requires startForeground() promptly, before the blocking server start.
+        startForegroundNow()
         when (intent?.action) {
             ACTION_STOP -> {
+                setFtpEnabled(false)
                 stopFtp()
+                releaseLocks()
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_TRANSFER_APPROVE -> {
+                resolveTransferApproval(intent, accepted = true)
+                return finishIfIdle()
+            }
+            ACTION_TRANSFER_DECLINE -> {
+                resolveTransferApproval(intent, accepted = false)
+                return finishIfIdle()
+            }
             ACTION_FTP_APPROVE -> {
                 resolveFtpApproval(intent, approved = true)
-                return finishIfNotSharing()
+                return finishIfIdle()
             }
             ACTION_FTP_DECLINE -> {
                 resolveFtpApproval(intent, approved = false)
-                return finishIfNotSharing()
+                return finishIfIdle()
             }
             ACTION_FTP_STOP -> {
+                setFtpEnabled(false)
                 stopFtp()
-                return finishIfNotSharing()
+                return finishIfIdle()
             }
             ACTION_FTP_DISCONNECT -> {
                 val id = intent.getStringExtra(EXTRA_FTP_CLIENT)
                 if (!id.isNullOrBlank()) ftpServer?.disconnect(id)
-                return finishIfNotSharing()
+                return finishIfIdle()
             }
         }
         val app = application as UsersendApplication
@@ -81,19 +149,34 @@ class ShareService : Service() {
         } else {
             app.settings.current.port
         }
+        if (intent?.action == ACTION_FTP_START) setFtpEnabled(true)
         if (intent?.action == ACTION_RESTART) {
             stopServerResources()
         }
         startServer(port)
-        if (intent?.action == ACTION_FTP_START && ServerRuntime.state.value.running) startFtp()
+        startForegroundNow()
+        // FTP is independent of the HTTP port: start it when asked, and bring
+        // it back after a sticky restart (null intent) if it was left enabled.
+        if ((intent?.action == ACTION_FTP_START || ftpEnabledPref()) && ftpServer == null) {
+            startFtp()
+        }
         return START_STICKY
     }
 
-    /** Keeps the service alive only while the HTTP server/NSD is still sharing. */
-    private fun finishIfNotSharing(): Int {
-        if (ServerRuntime.state.value.running) return START_STICKY
+    /** Keeps the service alive while either the HTTP server or FTP is running. */
+    private fun finishIfIdle(): Int {
+        if (ServerRuntime.state.value.running || ftpServer != null) return START_STICKY
+        releaseLocks()
         stopSelf()
         return START_NOT_STICKY
+    }
+
+    /** Notification Accept/Decline for a pending app-to-app or web-upload transfer. */
+    private fun resolveTransferApproval(intent: Intent, accepted: Boolean) {
+        val id = intent.getStringExtra(EXTRA_TRANSFER_REQUEST) ?: return
+        val app = application as UsersendApplication
+        if (accepted) app.incoming.accept(id) else app.incoming.decline(id)
+        Notifs.cancelTransferApproval(this, id)
     }
 
     private fun startServer(port: Int) {
@@ -175,11 +258,15 @@ class ShareService : Service() {
                     error = null,
                 )
             }
-            startForeground(Notifs.NOTIF_SERVICE, Notifs.serviceNotification(this, srv.listeningPort))
+            startForegroundNow()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start server", e)
             ServerRuntime.update { it.copy(running = false, auth = null, error = e.message) }
-            stopSelf()
+            // FTP can still serve on its own; only give up when nothing runs.
+            if (ftpServer == null && !ftpEnabledPref()) {
+                releaseLocks()
+                stopSelf()
+            }
         }
     }
 
@@ -232,8 +319,10 @@ class ShareService : Service() {
                     error = null,
                 )
             }
+            startForegroundNow()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start FTP server", e)
+            setFtpEnabled(false)
             runCatching { auth.cancelPending() }
             FtpRuntime.update { FtpRuntime.FtpInfo(running = false, error = e.message) }
         }
@@ -266,6 +355,7 @@ class ShareService : Service() {
     override fun onDestroy() {
         stopFtp()
         stopServerResources()
+        releaseLocks()
         super.onDestroy()
     }
 
@@ -280,6 +370,8 @@ class ShareService : Service() {
 
     companion object {
         private const val TAG = "ShareService"
+        private const val PREFS_NAME = "usersend_settings"
+        private const val KEY_FTP_ENABLED = "ftp_enabled"
         const val ACTION_STOP = "dev.fiozxr.usersend.action.STOP"
         const val ACTION_RESTART = "dev.fiozxr.usersend.action.RESTART"
         const val ACTION_FTP_START = "dev.fiozxr.usersend.action.FTP_START"
@@ -287,9 +379,12 @@ class ShareService : Service() {
         const val ACTION_FTP_APPROVE = "dev.fiozxr.usersend.action.FTP_APPROVE"
         const val ACTION_FTP_DECLINE = "dev.fiozxr.usersend.action.FTP_DECLINE"
         const val ACTION_FTP_DISCONNECT = "dev.fiozxr.usersend.action.FTP_DISCONNECT"
+        const val ACTION_TRANSFER_APPROVE = "dev.fiozxr.usersend.action.TRANSFER_APPROVE"
+        const val ACTION_TRANSFER_DECLINE = "dev.fiozxr.usersend.action.TRANSFER_DECLINE"
         const val EXTRA_PORT = "port"
         const val EXTRA_FTP_REQUEST = "ftp_request"
         const val EXTRA_FTP_CLIENT = "ftp_client"
+        const val EXTRA_TRANSFER_REQUEST = "transfer_request"
 
         /** Starts the server on the port from Settings (or [DEFAULT_PORT] if none). */
         fun start(context: Context) {

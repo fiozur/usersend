@@ -244,10 +244,14 @@ with `adb install dist/UserSend-0.4.0.apk`, or copy it to the phone and open it
   anyone on the same network then gets an anonymous open session that is not stored in the
   devices list.
 - **Quick Save** (on by default) auto-accepts app-to-app transfers and accepts browser
-  uploads from any paired browser. When it is off, browser uploads get `403 {paused:true}`
-  unless the device is a favourite and **Quick Save for "Favourites"** is on; app-to-app
-  transfers always prompt Accept/Decline unless the sender's `ip:port` is a favourite and
-  **Quick Save for "Favourites"** is on. All settings apply live.
+  uploads from any paired browser without a prompt. When it is off, a browser upload
+  waits for the phone owner to tap **Accept** (in-app popup, or the notification's
+  Accept/Decline buttons while the app is minimised) — declining returns `403
+  {declined:true}`, no answer within 2 minutes returns `408 {timeout:true}`, and nothing
+  is saved either way. **Quick Save for "Favourites"** auto-accepts favourite devices
+  instead. Accepted uploads are saved to the folder shown in Settings → Receive → *Save
+  to folder* (`Android/data/<package>/files/uploads`); photos/videos are also copied to
+  the gallery when that setting is on. All settings apply live.
 - The four 3-digit numbers rotate after every attempt and after every successful pairing.
   **3 wrong picks** from one IP block that browser automatically (permanent until you
   unblock it in **Settings → Receive → Blocked devices**; no lockout timer).

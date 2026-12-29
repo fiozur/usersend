@@ -513,7 +513,9 @@ function uploadFiles(files) {
       if (e.lengthComputable) {
         const percent = Math.round((e.loaded / e.total) * 100);
         fill.style.width = percent + '%';
-        pct.textContent = percent + '%';
+        // Bytes are spooled on the phone first; with Quick Save off the
+        // request then waits for an Accept tap on the phone.
+        pct.textContent = percent >= 100 ? 'waiting for phone…' : percent + '%';
       }
     });
     xhr.addEventListener('load', () => {
@@ -522,13 +524,19 @@ function uploadFiles(files) {
         fill.style.width = '100%';
         pct.textContent = 'done ✓';
         loadActivity();
-      } else if (xhr.status === 403) {
+      } else if (xhr.status === 403 || xhr.status === 408) {
         item.classList.add('done');
         fill.style.background = 'var(--err)';
         let info = null;
         try { info = JSON.parse(xhr.responseText); } catch (e) { /* non-JSON body */ }
-        if (info && info.paused) {
-          // Still paired — the phone just paused uploads (Quick Save is off).
+        if (info && info.declined) {
+          // The phone owner tapped Decline on the Accept popup.
+          pct.textContent = 'declined';
+          item.title = info.error || 'Declined on the phone';
+        } else if (info && info.timeout) {
+          pct.textContent = 'timed out';
+          item.title = info.error || 'No answer on the phone';
+        } else if (info && info.paused) {
           pct.textContent = 'paused';
           item.title = info.error || 'Uploads are paused by the phone';
         } else {

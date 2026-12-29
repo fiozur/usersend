@@ -60,7 +60,9 @@ class PolicyAndServerTest {
                 allowUpload = { session -> uploadAllowed(session) },
                 autoFinish = { true },
                 onUploaded = { files, _ -> uploadedCount += files.size },
+                webUploadApprovalTimeoutMs = 3_000,
             ),
+            incoming = app.incoming,
         )
         server.start(10_000, false)
         base = "http://127.0.0.1:${server.listeningPort}"
@@ -146,14 +148,27 @@ class PolicyAndServerTest {
     // ------------------------------------------------------------------ tests
 
     @Test
-    fun quickSaveBlocksUploadsUntilDeviceIsFavourite() {
+    fun quickSaveOffAsksPhoneOwnerUntilDeviceIsFavourite() {
         val (token, sessionId) = pairBrowser()
 
-        // Quick Save is off and this device is not a favourite → uploads are paused.
+        // Quick Save is off and this device is not a favourite → the upload
+        // waits for an Accept on the phone instead of being refused outright.
         uploadAllowed = { false }
-        val paused = upload(token, "blocked.txt")
-        assertEquals(403, paused.code)
-        assertTrue(JSONObject(paused.body).optBoolean("paused"))
+        var declined: Resp? = null
+        val waiting = Thread { declined = upload(token, "blocked.txt") }
+        waiting.start()
+        val deadline = System.currentTimeMillis() + 5_000
+        while (app.incoming.pendingRequests.value.isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        val pending = app.incoming.pendingRequests.value.firstOrNull()
+        assertTrue("web upload must publish an Accept popup request", pending != null)
+        assertEquals("blocked.txt", pending!!.files.first().fileName)
+        assertTrue(app.incoming.decline(pending.id))
+        waiting.join(10_000)
+        assertEquals(403, declined?.code)
+        assertTrue(JSONObject(declined!!.body).optBoolean("declined"))
+        // Declined means nothing was written to the uploads folder.
         assertFalse(File(store.receivedDir, "blocked.txt").exists())
         assertTrue(store.receivedFiles().isEmpty())
         assertEquals(0, uploadedCount)
@@ -179,6 +194,35 @@ class PolicyAndServerTest {
         assertTrue(auth.revoke(sessionId))
         assertEquals(403, upload(token, "after-revoke.txt").code)
         assertFalse(File(store.receivedDir, "after-revoke.txt").exists())
+    }
+
+    @Test
+    fun webUploadWaitsForPhoneAcceptThenSavesToUploadsFolder() {
+        val (token, _) = pairBrowser()
+        uploadAllowed = { false }
+
+        var accepted: Resp? = null
+        val waiting = Thread { accepted = upload(token, "please-accept.txt") }
+        waiting.start()
+        val deadline = System.currentTimeMillis() + 5_000
+        while (app.incoming.pendingRequests.value.isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        val pending = app.incoming.pendingRequests.value.firstOrNull()
+        assertTrue("web upload must publish an Accept popup request", pending != null)
+        // Nothing lands in the uploads folder before the phone accepts.
+        assertFalse(File(store.receivedDir, "please-accept.txt").exists())
+        assertTrue(app.incoming.accept(pending!!.id))
+        waiting.join(10_000)
+
+        assertEquals(200, accepted?.code)
+        val body = JSONObject(accepted!!.body)
+        assertEquals(store.receivedDir.absolutePath, body.getString("directory"))
+        val file = body.getJSONArray("files").getJSONObject(0)
+        assertEquals("please-accept.txt", file.getString("name"))
+        assertEquals(File(store.receivedDir, "please-accept.txt").absolutePath, file.getString("path"))
+        assertTrue(File(store.receivedDir, "please-accept.txt").readText().contains("payload-please-accept.txt"))
+        assertEquals(1, uploadedCount)
     }
 
     @Test
