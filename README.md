@@ -24,21 +24,21 @@ Everything happens over the local network. **No internet is used or required.**
 
 ## Download & test build
 
-A signed **UserSend 0.4.0** APK (with the FTP feature) is published on
-[GitHub Releases](https://github.com/fiozur/usersend/releases/tag/v0.4.0):
+A signed **UserSend 0.4.1** APK (FTP feature, background-proof sharing and the
+web-upload Accept popup) is published on
+[GitHub Releases](https://github.com/fiozur/usersend/releases/tag/v0.4.1):
 
-- **Signed release APK:** [UserSend-0.4.0.apk](https://github.com/fiozur/usersend/releases/download/v0.4.0/UserSend-0.4.0.apk)
-- **SHA-256 file:** [UserSend-0.4.0.apk.sha256](https://github.com/fiozur/usersend/releases/download/v0.4.0/UserSend-0.4.0.apk.sha256)
-- **Debug APK:** [download artifact `UserSend-debug-apk`](https://github.com/fiozur/usersend/actions/runs/52574802721).
+- **Signed release APK:** [UserSend-0.4.1.apk](https://github.com/fiozur/usersend/releases/download/v0.4.1/UserSend-0.4.1.apk)
+- **SHA-256 file:** [UserSend-0.4.1.apk.sha256](https://github.com/fiozur/usersend/releases/download/v0.4.1/UserSend-0.4.1.apk.sha256)
 
 SHA-256 of the signed release APK:
 
 ```text
-389cc20f788ba5d2fe87073dbc033a5c6902d805e3a936dea28a42303505c559  UserSend-0.4.0.apk
+9270c665d8a78df0d58f552ead98caed00575094d4ee9df25dc234ecb82fc849  UserSend-0.4.1.apk
 ```
 
-Download `UserSend-0.4.0.apk`, then install it on an Android 8.0+ phone with
-`adb install -r UserSend-0.4.0.apk` or by opening the APK on the phone. Newer builds
+Download `UserSend-0.4.1.apk`, then install it on an Android 8.0+ phone with
+`adb install -r UserSend-0.4.1.apk` or by opening the APK on the phone. Newer builds
 appear under [Actions](https://github.com/fiozur/usersend/actions) and
 [Releases](https://github.com/fiozur/usersend/releases).
 
