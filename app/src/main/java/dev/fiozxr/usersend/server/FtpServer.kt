@@ -158,13 +158,13 @@ class FtpServer(
                 val cmd = if (space < 0) line.uppercase(Locale.US)
                 else line.substring(0, space).uppercase(Locale.US)
                 val arg = if (space < 0) "" else line.substring(space + 1)
-                val keepGoing = try {
+                val stop = try {
                     handle(cmd, arg)
                 } catch (e: Exception) {
                     runCatching { reply(451, "Requested action aborted: ${e.message ?: "error"}") }
-                    true
+                    false
                 }
-                if (!keepGoing) break
+                if (stop) break
             }
         }
 
