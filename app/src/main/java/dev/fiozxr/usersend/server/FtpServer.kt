@@ -39,6 +39,8 @@ class FtpServer(
     private val onPendingApproval: (FtpAuth.PendingRequest) -> Unit = {},
     private val onApprovalResolved: (FtpAuth.PendingRequest) -> Unit = {},
 ) {
+    private enum class ListMode { LIST, NLST, MLSD }
+
     private val running = AtomicBoolean(false)
     private val allSockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
     private val sessionsById = ConcurrentHashMap<String, FtpSession>()
@@ -605,8 +607,6 @@ class FtpServer(
                 if (passive === ps) passive = null
             }
         }
-
-        private enum class ListMode { LIST, NLST, MLSD }
 
         private fun handleList(rawArg: String, mode: ListMode) {
             val targetArg = stripListFlags(rawArg)
