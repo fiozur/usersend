@@ -24,7 +24,7 @@ needed to cut a release.
   Manual dispatches only produce the signed artifact; they do not create a
   GitHub Release.
 
-Both workflows use JDK 21, Android SDK platform 37 (`compileSdk = 37`),
+Both workflows use JDK 21, Android SDK platform 37.0 (`compileSdk = 37`),
 build-tools 37.0.0 and the repository's Gradle wrapper (`gradle-9.9.4`).
 
 ## Required secrets
